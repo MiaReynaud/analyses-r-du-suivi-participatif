@@ -434,7 +434,7 @@ print(figure_pecheuses)
 
 
 # ============================================================
-# UN PROFIL COMPORTEMENTAL GLOBAL DES PECHEUSES POUR LE SMA
+# UN PROFIL COMPORTEMENTAL GLOBAL DES PECHEUSES POUR LE SMA - MOYENNES
 # ============================================================
 
 # 1. Préparation des données
@@ -520,6 +520,118 @@ print(
   prob_zone_rouge + prob_zone_vert + prob_zone_jaune
 )
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# ============================================================
+# UN PROFIL COMPORTEMENTAL GLOBAL DES PECHEUSES POUR LE SMA - MEDIANE
+# ============================================================
+
+# 1. Préparation des données
+# ------------------------------------------------------------
+
+df_sma <- df %>%
+  mutate(
+    zone = str_to_lower(str_trim(as.character(zone))),
+    zone = na_if(zone, "")
+  )
+
+
+# 2. Probabilité globale d'aller pêcher
+# ------------------------------------------------------------
+
+# Nombre total de jours observés
+nb_jours_total <- sum(!is.na(df_sma$peche))
+
+# Nombre total de jours où les pêcheuses vont pêcher
+nb_jours_peche <- sum(df_sma$peche == 1, na.rm = TRUE)
+
+# Probabilité globale d'aller pêcher
+prob_peche <- nb_jours_peche / nb_jours_total
+
+
+# 3. Durée médiane globale de pêche
+# ------------------------------------------------------------
+
+duree_mediane_h <- df_sma %>%
+  filter(peche == 1, !is.na(duree_peche_h)) %>%
+  summarise(mediane = median(duree_peche_h)) %>%
+  pull(mediane)
+
+
+# 4. Probabilité globale de choisir chaque zone
+# ------------------------------------------------------------
+
+# Garder uniquement les jours de pêche avec une zone renseignée
+df_zones <- df_sma %>%
+  filter(
+    peche == 1,
+    zone %in% c("rouge", "vert", "jaune")
+  )
+
+# Nombre total de jours de pêche avec une zone renseignée
+nb_peches_zone <- nrow(df_zones)
+
+# Nombre d'observations par zone
+nb_rouge <- sum(df_zones$zone == "rouge")
+nb_vert <- sum(df_zones$zone == "vert")
+nb_jaune <- sum(df_zones$zone == "jaune")
+
+# Probabilités conditionnelles de choisir chaque zone
+prob_zone_rouge <- nb_rouge / nb_peches_zone
+prob_zone_vert <- nb_vert / nb_peches_zone
+prob_zone_jaune <- nb_jaune / nb_peches_zone
+
+
+# 5. Affichage des résultats
+# ------------------------------------------------------------
+
+resultats_sma <- tibble(
+  parametre = c(
+    "Probabilite d'aller pecher",
+    "Duree mediane de peche (heures)",
+    "Probabilite de choisir la zone rouge",
+    "Probabilite de choisir la zone verte",
+    "Probabilite de choisir la zone jaune"
+  ),
+  valeur = c(
+    prob_peche,
+    duree_mediane_h,
+    prob_zone_rouge,
+    prob_zone_vert,
+    prob_zone_jaune
+  )
+)
+
+print(resultats_sma)
+
+# Vérification : la somme des probabilités des zones doit être égale à 1
+print(
+  prob_zone_rouge + prob_zone_vert + prob_zone_jaune
+)
 
 
 
