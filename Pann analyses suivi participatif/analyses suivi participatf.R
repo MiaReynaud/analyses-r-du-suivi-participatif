@@ -4605,3 +4605,311 @@ print(p_probabilites)
 
 
 
+
+# ============================================================
+# EVOLUTION DU NOMBRE DE PECHEUSES PAR ZONE ET PAR PERIODE
+# ============================================================
+
+
+# ============================================================
+# 1. CHARGEMENT DES PACKAGES
+# ============================================================
+
+library(tidyverse)
+library(lubridate)
+library(janitor)
+library(patchwork)
+
+
+# ============================================================
+# 2. PREPARATION DES DONNEES
+# ============================================================
+
+df_graph <- df %>%
+  mutate(
+    village = str_to_lower(str_trim(as.character(village))),
+    zone = str_to_lower(str_trim(as.character(zone))),
+    date_peche = as.Date(date_peche)
+  ) %>%
+  filter(
+    village %in% c("falia", "niodior"),
+    !is.na(date_peche)
+  )
+
+
+# ============================================================
+# 3. NOMBRE DE PECHEUSES PAR JOUR ET PAR ZONE
+# ============================================================
+
+df_zones_jour <- df_graph %>%
+  filter(
+    !is.na(id_pecheuse),
+    zone %in% c("rouge", "vert", "jaune")
+  ) %>%
+  distinct(
+    village,
+    date_peche,
+    id_pecheuse,
+    zone
+  ) %>%
+  count(
+    village,
+    date_peche,
+    zone,
+    name = "nb_pecheuses"
+  )
+
+
+# ============================================================
+# 4. CREATION D'UN CALENDRIER COMPLET POUR CHAQUE VILLAGE
+# ============================================================
+
+calendrier <- df_graph %>%
+  group_by(village) %>%
+  summarise(
+    dates = list(
+      seq(
+        min(date_peche),
+        max(date_peche),
+        by = "day"
+      )
+    ),
+    .groups = "drop"
+  ) %>%
+  unnest(dates) %>%
+  rename(date_peche = dates)
+
+
+# Ajouter les trois zones à chaque date
+df_complet <- calendrier %>%
+  crossing(
+    zone = c("rouge", "vert", "jaune")
+  ) %>%
+  left_join(
+    df_zones_jour,
+    by = c("village", "date_peche", "zone")
+  ) %>%
+  mutate(
+    nb_pecheuses = replace_na(nb_pecheuses, 0)
+  )
+
+
+# ============================================================
+# 5. IDENTIFICATION DES PERIODES DE PECHE
+# ============================================================
+
+df_periodes <- df_complet %>%
+  group_by(village, date_peche) %>%
+  mutate(
+    total_jour = sum(nb_pecheuses)
+  ) %>%
+  ungroup() %>%
+  group_by(village) %>%
+  arrange(date_peche, .by_group = TRUE) %>%
+  mutate(
+    jour_actif = total_jour > 0,
+    
+    debut_periode = jour_actif &
+      !lag(jour_actif, default = FALSE),
+    
+    periode_id = cumsum(debut_periode)
+  ) %>%
+  ungroup() %>%
+  filter(jour_actif) %>%
+  mutate(
+    zone = factor(
+      zone,
+      levels = c("rouge", "vert", "jaune"),
+      labels = c("Zone rouge", "Zone verte", "Zone jaune")
+    ),
+    village = recode(
+      village,
+      "falia" = "Falia",
+      "niodior" = "Niodior"
+    )
+  )
+
+
+# ============================================================
+# 6. COULEURS DES ZONES
+# ============================================================
+
+couleurs_zones <- c(
+  "Zone rouge" = "red",
+  "Zone verte" = "green",
+  "Zone jaune" = "yellow"
+)
+
+
+# ============================================================
+# 7. FONCTION DE CREATION D'UNE FIGURE PAR PERIODE
+# ============================================================
+
+creer_figure_periode <- function(p) {
+  
+  donnees_p <- df_periodes %>%
+    filter(periode_id == p)
+  
+  # ----------------------------
+  # Graphique de Falia
+  # ----------------------------
+  
+  graphique_falia <- donnees_p %>%
+    filter(village == "Falia") %>%
+    ggplot(
+      aes(
+        x = date_peche,
+        y = nb_pecheuses,
+        fill = zone
+      )
+    ) +
+    geom_area(
+      position = "stack",
+      alpha = 0.85
+    ) +
+    scale_fill_manual(
+      values = couleurs_zones,
+      drop = FALSE
+    ) +
+    scale_x_date(
+      date_labels = "%d/%m",
+      date_breaks = "1 day",
+      expand = expansion(mult = c(0.01, 0.01))
+    ) +
+    scale_y_continuous(
+      limits = c(0, NA),
+      expand = expansion(mult = c(0, 0.05))
+    ) +
+    labs(
+      title = "Falia",
+      x = "Date",
+      y = "Nombre de pêcheuses",
+      fill = "Zone"
+    ) +
+    theme_bw() +
+    theme(
+      axis.text.x = element_text(
+        angle = 45,
+        hjust = 1
+      ),
+      plot.title = element_text(
+        face = "bold",
+        hjust = 0.5
+      ),
+      legend.position = "bottom"
+    )
+  
+  
+  # ----------------------------
+  # Graphique de Niodior
+  # ----------------------------
+  
+  graphique_niodior <- donnees_p %>%
+    filter(village == "Niodior") %>%
+    ggplot(
+      aes(
+        x = date_peche,
+        y = nb_pecheuses,
+        fill = zone
+      )
+    ) +
+    geom_area(
+      position = "stack",
+      alpha = 0.85
+    ) +
+    scale_fill_manual(
+      values = couleurs_zones,
+      drop = FALSE
+    ) +
+    scale_x_date(
+      date_labels = "%d/%m",
+      date_breaks = "1 day",
+      expand = expansion(mult = c(0.01, 0.01))
+    ) +
+    scale_y_continuous(
+      limits = c(0, NA),
+      expand = expansion(mult = c(0, 0.05))
+    ) +
+    labs(
+      title = "Niodior",
+      x = "Date",
+      y = "Nombre de pêcheuses",
+      fill = "Zone"
+    ) +
+    theme_bw() +
+    theme(
+      axis.text.x = element_text(
+        angle = 45,
+        hjust = 1
+      ),
+      plot.title = element_text(
+        face = "bold",
+        hjust = 0.5
+      ),
+      legend.position = "bottom"
+    )
+  
+  
+  # ----------------------------
+  # Assemblage des deux villages
+  # ----------------------------
+  
+  figure <- graphique_falia +
+    graphique_niodior +
+    plot_layout(
+      ncol = 2,
+      guides = "collect"
+    ) +
+    plot_annotation(
+      title = paste("Période de pêche", p)
+    ) &
+    theme(
+      legend.position = "bottom"
+    )
+  
+  return(figure)
+}
+
+
+# ============================================================
+# 8. GENERATION ET ENREGISTREMENT DES FIGURES
+# ============================================================
+
+liste_periodes <- sort(
+  unique(df_periodes$periode_id)
+)
+
+for (p in liste_periodes) {
+  
+  figure <- creer_figure_periode(p)
+  
+  ggsave(
+    filename = file.path(
+      dossier_resultats,
+      paste0("periode_", p, ".png")
+    ),
+    plot = figure,
+    width = 14,
+    height = 6,
+    dpi = 300
+  )
+  
+  print(figure)
+}
+
+
+# ============================================================
+# 9. VERIFICATION DU NOMBRE DE PERIODES
+# ============================================================
+
+df_periodes %>%
+  distinct(village, periode_id, date_peche) %>%
+  group_by(village, periode_id) %>%
+  summarise(
+    date_debut = min(date_peche),
+    date_fin = max(date_peche),
+    nombre_de_jours = n(),
+    .groups = "drop"
+  ) %>%
+  arrange(periode_id, village)
+
