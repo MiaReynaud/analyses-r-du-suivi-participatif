@@ -2564,7 +2564,7 @@ graph_prob_zones <- ggplot(
   ) +
   scale_y_continuous(
     labels = percent_format(accuracy = 1),
-    limits = c(0, 1),
+    limits = c(0, 0.5),
     expand = expansion(mult = c(0, 0.05))
   ) +
   scale_fill_manual(
@@ -2576,7 +2576,7 @@ graph_prob_zones <- ggplot(
   ) +
   labs(
     title = "Probabilité d'utilisation des différentes zones",
-    subtitle = "Comparaison entre Falia et Niodior",
+    subtitle = "Comparaison entre Falia et Niodior, données OBSALOUM",
     x = "Zone",
     y = "Probabilité d'utilisation",
     fill = "Village"
@@ -5903,4 +5903,48 @@ df_periodes %>%
     .groups = "drop"
   ) %>%
   arrange(periode_id, village)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
