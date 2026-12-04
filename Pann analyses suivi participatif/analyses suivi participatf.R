@@ -895,8 +895,6 @@ print(graph_rendements)
 # Classification hiérarchique à partir de la variable zone
 # ============================================================
 
-# Ce script doit être exécuté après le nettoyage initial de df.
-
 # ============================================================
 # 0. PACKAGES
 # ============================================================
@@ -1599,6 +1597,999 @@ print(p_village)
 
 
 
+
+
+
+
+# ============================================================
+# ANALYSE DES PROFILS COMPORTEMENTAUX PAR VILLAGE
+# Classification indépendante pour Falia et Niodior
+# ============================================================
+
+
+# ============================================================
+# 0. PACKAGES
+# ============================================================
+
+packages <- c(
+  "dplyr",
+  "tidyr",
+  "stringr",
+  "stringi",
+  "ggplot2",
+  "cluster",
+  "factoextra",
+  "writexl",
+  "patchwork",
+  "scales"
+)
+
+packages_manquants <- packages[
+  !packages %in% rownames(installed.packages())
+]
+
+if (length(packages_manquants) > 0) {
+  install.packages(packages_manquants)
+}
+
+invisible(
+  lapply(packages, library, character.only = TRUE)
+)
+
+
+# ============================================================
+# 1. PARAMETRES DE L'ANALYSE
+# ============================================================
+
+# Nombre de jours minimum pour conserver une pêcheuse
+seuil_jours <- 1
+
+# Choix du nombre de profils :
+# "fixe" = 3 profils dans chaque village
+# "silhouette" = nombre optimal choisi séparément pour chaque village
+
+mode_k <- "fixe"
+
+# Nombre de profils souhaité si mode_k = "fixe"
+k_fixe <- 3
+
+# Nombre maximal de profils testé avec la silhouette
+k_max_souhaite <- 8
+
+
+# ============================================================
+# 2. DOSSIER DE RESULTATS
+# ============================================================
+
+dossier_profils_villages <- file.path(
+  dossier_resultats,
+  "Profils_separes_par_village"
+)
+
+if (!dir.exists(dossier_profils_villages)) {
+  dir.create(
+    dossier_profils_villages,
+    recursive = TRUE
+  )
+}
+
+
+# ============================================================
+# 3. FONCTION D'ANALYSE D'UN VILLAGE
+# ============================================================
+
+analyser_village <- function(
+    donnees,
+    nom_village,
+    seuil_jours = 5,
+    mode_k = "fixe",
+    k_fixe = 3,
+    k_max_souhaite = 8
+) {
+  
+  cat("\n")
+  cat("================================================\n")
+  cat("ANALYSE DU VILLAGE :", toupper(nom_village), "\n")
+  cat("================================================\n")
+  
+  
+  # ----------------------------------------------------------
+  # 3.1 Sélectionner les données du village
+  # ----------------------------------------------------------
+  
+  df_village <- donnees %>%
+    filter(
+      str_to_lower(str_trim(village)) == nom_village
+    ) %>%
+    mutate(
+      zone_clean = as.character(zone),
+      zone_clean = str_to_lower(zone_clean),
+      zone_clean = stri_trans_general(
+        zone_clean,
+        "Latin-ASCII"
+      ),
+      zone_clean = str_trim(zone_clean)
+    )
+  
+  
+  # Vérification des observations
+  cat(
+    "Nombre de lignes dans la base :",
+    nrow(df_village),
+    "\n"
+  )
+  
+  
+  # ----------------------------------------------------------
+  # 3.2 Recodage des zones
+  # ----------------------------------------------------------
+  
+  df_village <- df_village %>%
+    mutate(
+      zone_profil = case_when(
+        
+        zone_clean == "village" ~ "village",
+        
+        zone_clean == "rouge" ~ "rouge",
+        
+        zone_clean == "jaune" ~ "jaune",
+        
+        zone_clean == "vert" ~ "vert",
+        
+        is.na(zone_clean) |
+          zone_clean == "" ~ NA_character_,
+        
+        TRUE ~ "autre"
+      )
+    )
+  
+  
+  cat("\nRépartition des zones :\n")
+  print(
+    table(
+      df_village$zone_profil,
+      useNA = "ifany"
+    )
+  )
+  
+  
+  # ----------------------------------------------------------
+  # 3.3 Identification des pêcheuses
+  # ----------------------------------------------------------
+  
+  df_village <- df_village %>%
+    mutate(
+      id_individu = if_else(
+        !is.na(id_pecheuse),
+        paste(
+          village,
+          id_pecheuse,
+          sep = "_"
+        ),
+        NA_character_
+      )
+    )
+  
+  
+  cat(
+    "\nNombre de pêcheuses identifiées :",
+    n_distinct(df_village$id_individu, na.rm = TRUE),
+    "\n"
+  )
+  
+  
+  # ----------------------------------------------------------
+  # 3.4 Construction de la base comportementale
+  # ----------------------------------------------------------
+  
+  df_comportement <- df_village %>%
+    filter(
+      !is.na(id_individu),
+      !is.na(zone_profil)
+    )
+  
+  
+  # Compter les jours observés par pêcheuse et par zone
+  
+  comportement_individuel <- df_comportement %>%
+    group_by(
+      village,
+      id_individu,
+      zone_profil
+    ) %>%
+    summarise(
+      nb_jours = n(),
+      .groups = "drop"
+    ) %>%
+    mutate(
+      zone_profil = paste0(
+        "zone_",
+        zone_profil
+      )
+    ) %>%
+    pivot_wider(
+      names_from = zone_profil,
+      values_from = nb_jours,
+      values_fill = 0
+    )
+  
+  
+  # ----------------------------------------------------------
+  # 3.5 Compléter les colonnes de zones
+  # ----------------------------------------------------------
+  
+  zones_attendues <- c(
+    "zone_village",
+    "zone_rouge",
+    "zone_jaune",
+    "zone_vert",
+    "zone_autre"
+  )
+  
+  for (z in zones_attendues) {
+    
+    if (!z %in% names(comportement_individuel)) {
+      
+      comportement_individuel[[z]] <- 0
+      
+    }
+    
+  }
+  
+  
+  # ----------------------------------------------------------
+  # 3.6 Calcul des proportions individuelles
+  # ----------------------------------------------------------
+  
+  comportement_individuel <- comportement_individuel %>%
+    mutate(
+      
+      nb_jours_observes =
+        zone_village +
+        zone_rouge +
+        zone_jaune +
+        zone_vert +
+        zone_autre,
+      
+      prop_village =
+        zone_village / nb_jours_observes,
+      
+      prop_rouge =
+        zone_rouge / nb_jours_observes,
+      
+      prop_jaune =
+        zone_jaune / nb_jours_observes,
+      
+      prop_vert =
+        zone_vert / nb_jours_observes,
+      
+      prop_autre =
+        zone_autre / nb_jours_observes
+      
+    )
+  
+  
+  # Vérification des proportions
+  
+  comportement_individuel <- comportement_individuel %>%
+    mutate(
+      somme_proportions =
+        prop_village +
+        prop_rouge +
+        prop_jaune +
+        prop_vert +
+        prop_autre
+    )
+  
+  cat("\nVérification de la somme des proportions :\n")
+  
+  print(
+    summary(
+      comportement_individuel$somme_proportions
+    )
+  )
+  
+  
+  # ----------------------------------------------------------
+  # 3.7 Filtrer les pêcheuses trop peu observées
+  # ----------------------------------------------------------
+  
+  comportement_classification <- comportement_individuel %>%
+    filter(
+      nb_jours_observes >= seuil_jours
+    )
+  
+  cat(
+    "\nPêcheuses retenues :",
+    nrow(comportement_classification),
+    "\n"
+  )
+  
+  cat(
+    "Pêcheuses exclues :",
+    nrow(comportement_individuel) -
+      nrow(comportement_classification),
+    "\n"
+  )
+  
+  
+  # Vérification du nombre d'individus
+  
+  if (nrow(comportement_classification) < 4) {
+    stop(
+      paste(
+        "Pas assez de pêcheuses pour réaliser la classification dans",
+        nom_village
+      )
+    )
+  }
+  
+  
+  # ----------------------------------------------------------
+  # 3.8 Variables utilisées pour la classification
+  # ----------------------------------------------------------
+  
+  variables_classification <- c(
+    "prop_village",
+    "prop_rouge",
+    "prop_jaune",
+    "prop_vert",
+    "prop_autre"
+  )
+  
+  
+  # ----------------------------------------------------------
+  # 3.9 Matrice de classification
+  # ----------------------------------------------------------
+  
+  matrice_classification <- comportement_classification %>%
+    select(
+      all_of(variables_classification)
+    ) %>%
+    as.data.frame()
+  
+  
+  # Retirer les variables sans variation dans ce village
+  # Une variable constante ne peut pas être standardisée.
+  
+  variables_actives <- names(matrice_classification)[
+    sapply(
+      matrice_classification,
+      function(x) sd(x, na.rm = TRUE) > 0
+    )
+  ]
+  
+  cat("\nVariables utilisées pour la classification :\n")
+  print(variables_actives)
+  
+  if (length(variables_actives) < 2) {
+    stop(
+      paste(
+        "Moins de deux variables présentent une variation dans",
+        nom_village
+      )
+    )
+  }
+  
+  matrice_classification <- matrice_classification %>%
+    select(
+      all_of(variables_actives)
+    )
+  
+  
+  # ----------------------------------------------------------
+  # 3.10 Standardisation
+  # ----------------------------------------------------------
+  
+  matrice_standardisee <- scale(
+    matrice_classification
+  )
+  
+  
+  # ----------------------------------------------------------
+  # 3.11 Calcul des distances
+  # ----------------------------------------------------------
+  
+  distance_individus <- dist(
+    matrice_standardisee,
+    method = "euclidean"
+  )
+  
+  
+  # ----------------------------------------------------------
+  # 3.12 Classification hiérarchique de Ward
+  # ----------------------------------------------------------
+  
+  classification_cah <- hclust(
+    distance_individus,
+    method = "ward.D2"
+  )
+  
+  
+  # ----------------------------------------------------------
+  # 3.13 Choix du nombre de profils
+  # ----------------------------------------------------------
+  
+  k_max <- min(
+    k_max_souhaite,
+    nrow(comportement_classification) - 1
+  )
+  
+  if (k_max < 2) {
+    stop("Impossible de calculer les silhouettes.")
+  }
+  
+  resultats_silhouette <- data.frame(
+    k = 2:k_max,
+    silhouette_moyenne = NA_real_
+  )
+  
+  for (i in seq_len(nrow(resultats_silhouette))) {
+    
+    k <- resultats_silhouette$k[i]
+    
+    groupes <- cutree(
+      classification_cah,
+      k = k
+    )
+    
+    sil <- silhouette(
+      groupes,
+      distance_individus
+    )
+    
+    resultats_silhouette$silhouette_moyenne[i] <-
+      mean(sil[, 3])
+    
+  }
+  
+  
+  cat("\nRésultats des silhouettes :\n")
+  print(resultats_silhouette)
+  
+  
+  # ----------------------------------------------------------
+  # 3.14 Graphique des silhouettes moyennes
+  # ----------------------------------------------------------
+  
+  p_silhouette <- ggplot(
+    resultats_silhouette,
+    aes(
+      x = k,
+      y = silhouette_moyenne
+    )
+  ) +
+    geom_line() +
+    geom_point(size = 3) +
+    scale_x_continuous(
+      breaks = 2:k_max
+    ) +
+    theme_minimal() +
+    labs(
+      title = paste(
+        "Choix du nombre de profils -",
+        str_to_title(nom_village)
+      ),
+      x = "Nombre de profils",
+      y = "Silhouette moyenne"
+    )
+  
+  
+  # ----------------------------------------------------------
+  # 3.15 Détermination du nombre final de profils
+  # ----------------------------------------------------------
+  
+  k_optimal_silhouette <- resultats_silhouette$k[
+    which.max(
+      resultats_silhouette$silhouette_moyenne
+    )
+  ]
+  
+  if (mode_k == "fixe") {
+    
+    k_utilise <- k_fixe
+    
+  } else if (mode_k == "silhouette") {
+    
+    k_utilise <- k_optimal_silhouette
+    
+  } else {
+    
+    stop("mode_k doit être 'fixe' ou 'silhouette'.")
+    
+  }
+  
+  if (k_utilise >= nrow(comportement_classification)) {
+    stop("Le nombre de profils demandé est trop élevé.")
+  }
+  
+  cat(
+    "\nNombre optimal selon la silhouette :",
+    k_optimal_silhouette,
+    "\n"
+  )
+  
+  cat(
+    "Nombre de profils retenu pour la classification :",
+    k_utilise,
+    "\n"
+  )
+  
+  
+  # ----------------------------------------------------------
+  # 3.16 Dendrogramme
+  # ----------------------------------------------------------
+  
+  p_dendrogramme <- fviz_dend(
+    classification_cah,
+    k = k_utilise,
+    rect = TRUE,
+    rect_fill = TRUE,
+    cex = 0.5,
+    main = paste(
+      "Dendrogramme des pêcheuses -",
+      str_to_title(nom_village)
+    ),
+    xlab = "Pêcheuses",
+    ylab = "Distance de classification"
+  )
+  
+  
+  # ----------------------------------------------------------
+  # 3.17 Attribution des profils
+  # ----------------------------------------------------------
+  
+  groupes_optimaux <- cutree(
+    classification_cah,
+    k = k_utilise
+  )
+  
+  comportement_classification <- comportement_classification %>%
+    mutate(
+      profil = factor(
+        groupes_optimaux
+      )
+    )
+  
+  
+  # ----------------------------------------------------------
+  # 3.18 Silhouette de la classification finale
+  # ----------------------------------------------------------
+  
+  silhouette_finale <- silhouette(
+    groupes_optimaux,
+    distance_individus
+  )
+  
+  p_silhouette_finale <- fviz_silhouette(
+    silhouette_finale,
+    print.summary = TRUE
+  )
+  
+  
+  # ----------------------------------------------------------
+  # 3.19 Effectifs et pourcentages des profils
+  # ----------------------------------------------------------
+  
+  effectifs_profils <- comportement_classification %>%
+    count(
+      profil,
+      name = "nb_pecheuses"
+    ) %>%
+    mutate(
+      pourcentage =
+        100 * nb_pecheuses / sum(nb_pecheuses)
+    )
+  
+  cat("\nEffectifs des profils :\n")
+  print(effectifs_profils)
+  
+  
+  # ----------------------------------------------------------
+  # 3.20 Caractéristiques moyennes des profils
+  # ----------------------------------------------------------
+  
+  matrice_profils <- comportement_classification %>%
+    group_by(profil) %>%
+    summarise(
+      
+      nb_pecheuses = n(),
+      
+      jours_observes_moyens =
+        mean(nb_jours_observes),
+      
+      prop_village_moyenne =
+        mean(prop_village),
+      
+      prop_rouge_moyenne =
+        mean(prop_rouge),
+      
+      prop_jaune_moyenne =
+        mean(prop_jaune),
+      
+      prop_vert_moyenne =
+        mean(prop_vert),
+      
+      prop_autre_moyenne =
+        mean(prop_autre),
+      
+      .groups = "drop"
+    )
+  
+  cat("\nCaractéristiques des profils :\n")
+  print(matrice_profils)
+  
+  
+  # ----------------------------------------------------------
+  # 3.21 Graphique des caractéristiques comportementales
+  # ----------------------------------------------------------
+  
+  matrice_comportements <- comportement_classification %>%
+    group_by(profil) %>%
+    summarise(
+      across(
+        all_of(variables_classification),
+        mean
+      ),
+      .groups = "drop"
+    )
+  
+  matrice_longue <- matrice_comportements %>%
+    pivot_longer(
+      cols = all_of(variables_classification),
+      names_to = "comportement",
+      values_to = "proportion"
+    )
+  
+  p_profils <- ggplot(
+    matrice_longue,
+    aes(
+      x = comportement,
+      y = proportion,
+      fill = profil
+    )
+  ) +
+    geom_col(
+      position = "dodge"
+    ) +
+    theme_minimal() +
+    labs(
+      title = paste(
+        "Caractéristiques comportementales -",
+        str_to_title(nom_village)
+      ),
+      x = "Comportement",
+      y = "Proportion moyenne",
+      fill = "Profil"
+    ) +
+    scale_y_continuous(
+      labels = scales::percent
+    )
+  
+  
+  # ----------------------------------------------------------
+  # 3.22 Préparer les résultats
+  # ----------------------------------------------------------
+  
+  liste_resultats <- list(
+    
+    village = nom_village,
+    
+    donnees_village = df_village,
+    
+    comportement_individuel =
+      comportement_individuel,
+    
+    comportement_classification =
+      comportement_classification,
+    
+    matrice_profils =
+      matrice_profils,
+    
+    effectifs_profils =
+      effectifs_profils,
+    
+    resultats_silhouette =
+      resultats_silhouette,
+    
+    k_optimal_silhouette =
+      k_optimal_silhouette,
+    
+    k_utilise =
+      k_utilise,
+    
+    variables_actives =
+      variables_actives,
+    
+    classification_cah =
+      classification_cah,
+    
+    distance_individus =
+      distance_individus,
+    
+    silhouette_finale =
+      silhouette_finale,
+    
+    graphiques = list(
+      silhouette = p_silhouette,
+      dendrogramme = p_dendrogramme,
+      silhouette_finale = p_silhouette_finale,
+      profils = p_profils
+    )
+    
+  )
+  
+  return(liste_resultats)
+  
+}
+
+
+# ============================================================
+# 4. ANALYSE INDEPENDANTE DE FALIA
+# ============================================================
+
+resultats_falia <- analyser_village(
+  donnees = df,
+  nom_village = "falia",
+  seuil_jours = seuil_jours,
+  mode_k = mode_k,
+  k_fixe = k_fixe,
+  k_max_souhaite = k_max_souhaite
+)
+
+
+# ============================================================
+# 5. ANALYSE INDEPENDANTE DE NIODIOR
+# ============================================================
+
+resultats_niodior <- analyser_village(
+  donnees = df,
+  nom_village = "niodior",
+  seuil_jours = seuil_jours,
+  mode_k = mode_k,
+  k_fixe = k_fixe,
+  k_max_souhaite = k_max_souhaite
+)
+
+
+# ============================================================
+# 6. AFFICHER LES GRAPHIQUES
+# ============================================================
+
+# FALIA
+
+print(resultats_falia$graphiques$silhouette)
+
+print(resultats_falia$graphiques$dendrogramme)
+
+print(resultats_falia$graphiques$silhouette_finale)
+
+print(resultats_falia$graphiques$profils)
+
+
+# NIODIOR
+
+print(resultats_niodior$graphiques$silhouette)
+
+print(resultats_niodior$graphiques$dendrogramme)
+
+print(resultats_niodior$graphiques$silhouette_finale)
+
+print(resultats_niodior$graphiques$profils)
+
+
+# ============================================================
+# 7. COMPARAISON DES PROFILS ENTRE LES DEUX VILLAGES
+# ============================================================
+
+# Ajouter le nom du village aux tableaux
+
+profils_falia <- resultats_falia$matrice_profils %>%
+  mutate(
+    village = "Falia"
+  )
+
+profils_niodior <- resultats_niodior$matrice_profils %>%
+  mutate(
+    village = "Niodior"
+  )
+
+comparaison_profils <- bind_rows(
+  profils_falia,
+  profils_niodior
+) %>%
+  select(
+    village,
+    profil,
+    nb_pecheuses,
+    jours_observes_moyens,
+    prop_village_moyenne,
+    prop_rouge_moyenne,
+    prop_jaune_moyenne,
+    prop_vert_moyenne,
+    prop_autre_moyenne
+  )
+
+cat("\n")
+cat("================================================\n")
+cat("COMPARAISON DES PROFILS ENTRE LES VILLAGES\n")
+cat("================================================\n")
+
+print(comparaison_profils)
+
+
+# ============================================================
+# 8. COMPARER LES EFFECTIFS ET POURCENTAGES
+# ============================================================
+
+effectifs_falia <- resultats_falia$effectifs_profils %>%
+  mutate(
+    village = "Falia"
+  )
+
+effectifs_niodior <- resultats_niodior$effectifs_profils %>%
+  mutate(
+    village = "Niodior"
+  )
+
+comparaison_effectifs <- bind_rows(
+  effectifs_falia,
+  effectifs_niodior
+) %>%
+  select(
+    village,
+    profil,
+    nb_pecheuses,
+    pourcentage
+  )
+
+print(comparaison_effectifs)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# ============================================================
+# PROBABILITE D'UTILISATION DES ZONES PAR VILLAGE
+# ============================================================
+
+library(tidyverse)
+library(stringi)
+library(scales)
+
+# 1. Préparer les données
+df_zones <- df %>%
+  mutate(
+    village = str_to_lower(str_trim(as.character(village))),
+    zone_norm = zone %>%
+      as.character() %>%
+      str_to_lower() %>%
+      stri_trans_general("Latin-ASCII") %>%
+      str_trim(),
+    
+    zone_profil = case_when(
+      zone_norm == "village" ~ "village",
+      zone_norm == "rouge" ~ "rouge",
+      zone_norm == "jaune" ~ "jaune",
+      zone_norm == "vert" ~ "vert",
+      is.na(zone_norm) | zone_norm == "" ~ "non renseigne",
+      TRUE ~ "autre"
+    )
+  ) %>%
+  filter(village %in% c("falia", "niodior"))
+
+# 2. Calculer le nombre d'observations par zone et par village
+prob_zones <- df_zones %>%
+  count(village, zone_profil, name = "n_observations") %>%
+  group_by(village) %>%
+  mutate(
+    total_observations = sum(n_observations),
+    probabilite = n_observations / total_observations
+  ) %>%
+  ungroup()
+
+# 3. Ordonner les zones pour le graphique
+prob_zones <- prob_zones %>%
+  mutate(
+    zone_profil = factor(
+      zone_profil,
+      levels = c("village", "rouge", "jaune", "vert",
+                 "non renseigne", "autre")
+    ),
+    village = factor(village, levels = c("falia", "niodior"))
+  )
+
+# 4. Graphique comparatif
+graph_prob_zones <- ggplot(
+  prob_zones,
+  aes(x = zone_profil, y = probabilite, fill = village)
+) +
+  geom_col(
+    position = position_dodge(width = 0.8),
+    width = 0.7
+  ) +
+  scale_y_continuous(
+    labels = percent_format(accuracy = 1),
+    limits = c(0, 1),
+    expand = expansion(mult = c(0, 0.05))
+  ) +
+  scale_fill_manual(
+    values = c(
+      "falia" = "#6A51A3",
+      "niodior" = "#E76FAD"
+    ),
+    labels = c("Falia", "Niodior")
+  ) +
+  labs(
+    title = "Probabilité d'utilisation des différentes zones",
+    subtitle = "Comparaison entre Falia et Niodior",
+    x = "Zone",
+    y = "Probabilité d'utilisation",
+    fill = "Village"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    axis.text.x = element_text(angle = 0, hjust = 0.5),
+    legend.position = "top"
+  )
+
+# Afficher le graphique
+print(graph_prob_zones)
 
 
 
